@@ -1,6 +1,6 @@
 import { endOfMonth, endOfYear, format, parseISO } from "date-fns";
 import { useMemo, useState, type ReactNode } from "react";
-import type { AworkUser } from "../types/awork";
+import type { AworkTaskSchedule, AworkUser } from "../types/awork";
 import type { BlockerOperation, ScheduleGroup } from "../types/planner";
 import {
   WEEKDAY_OPTIONS,
@@ -22,6 +22,8 @@ import { TimePickerInput } from "./TimePickerInput";
 interface SeriesEditModalProps {
   groups: ScheduleGroup[];
   currentUser: AworkUser;
+  /** All blockers of the planned user, so continuing a series skips weeks that are already planned. */
+  existingSchedules: AworkTaskSchedule[];
   /** Values to restore when the user comes back from the preview. */
   initialDraft?: SeriesEditDraft;
   onClose: () => void;
@@ -49,6 +51,7 @@ const SHIFT_FIELDS = [
 export function SeriesEditModal({
   groups,
   currentUser,
+  existingSchedules,
   initialDraft,
   onClose,
   onPreview,
@@ -60,8 +63,8 @@ export function SeriesEditModal({
   const [error, setError] = useState("");
 
   const plan = useMemo(
-    () => planSeriesEdit(groups, draft, baseline, currentUser),
-    [baseline, currentUser, draft, groups],
+    () => planSeriesEdit(groups, draft, baseline, currentUser, existingSchedules),
+    [baseline, currentUser, draft, existingSchedules, groups],
   );
 
   const blockerCount = groups.reduce((sum, group) => sum + group.schedules.length, 0);
@@ -348,6 +351,13 @@ function SingleSeriesEffect({ plan }: { plan: SeriesGroupPlan }) {
       </span>,
     );
   }
+  if (plan.skippedDates.length > 0) {
+    parts.push(
+      <span key="skipped">
+        <strong>{plan.skippedDates.length} übersprungen</strong>, schon geplant: {plan.skippedDates.map(formatShortDate).join(", ")}
+      </span>,
+    );
+  }
   if (plan.updatedCount > 0) {
     parts.push(
       <span key="updated">
@@ -422,6 +432,9 @@ function SeriesCompareRow({ plan }: { plan: SeriesGroupPlan }) {
           <span className="series-edit-compare-new">
             +{plan.createdDates.length} neu bis {formatShortDate(plan.createdDates[plan.createdDates.length - 1])}
           </span>
+        ) : null}
+        {plan.skippedDates.length > 0 ? (
+          <span className="series-edit-compare-new">{plan.skippedDates.length} schon geplant, übersprungen</span>
         ) : null}
         {plan.deletedDates.length > 0 ? (
           <span className="series-edit-compare-removed">

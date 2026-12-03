@@ -741,6 +741,11 @@ function App() {
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [allSchedules, plannerUser]);
 
+  const plannerSchedules = useMemo(
+    () => (plannerUser ? getPlannerSchedules(allSchedules, plannerUser) : []),
+    [allSchedules, plannerUser],
+  );
+
   const filteredSchedules = useMemo(() => {
     if (!plannerUser) return [];
 
@@ -2040,6 +2045,7 @@ function App() {
             <SeriesEditModal
               groups={selectedGroup ? [selectedGroup] : (multiEditGroups ?? [])}
               currentUser={plannerUser}
+              existingSchedules={plannerSchedules}
               initialDraft={seriesDraft}
               onClose={closeModals}
               onPreview={(operations, draft) => {

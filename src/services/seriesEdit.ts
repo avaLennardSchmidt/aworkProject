@@ -36,6 +36,8 @@ export interface SeriesGroupPlan {
   patternChanged: boolean;
   updatedCount: number;
   createdDates: string[];
+  /** Dates the series would continue to but where the task already has a blocker. */
+  skippedDates: string[];
   deletedDates: string[];
 }
 
@@ -119,12 +121,18 @@ export function formatPattern(weekday: number, startTime: string, endTime: strin
  * time stays the same across daylight-saving changes), hours and minutes move
  * the time. Finally "until" cuts blockers after that date and continues the
  * series weekly up to it, with the time of its last blocker.
+ *
+ * `existingSchedules` are all blockers of the planned user, including those of
+ * other series. A week is not created when the same task already has a blocker
+ * whose time overlaps it, so continuing one series never doubles another series
+ * of the same task. Such weeks are reported in `skippedDates`.
  */
 export function planSeriesEdit(
   groups: ScheduleGroup[],
   draft: SeriesEditDraft,
   initial: SeriesEditDraft,
   currentUser: AworkUser,
+  existingSchedules: AworkTaskSchedule[] = [],
 ): SeriesEditPlan {
   const operations: BlockerOperation[] = [];
   const plans: SeriesGroupPlan[] = [];
@@ -135,11 +143,16 @@ export function planSeriesEdit(
   const startTime = draft.startTime !== initial.startTime && draft.startTime !== "" ? draft.startTime : undefined;
   const endTime = draft.endTime !== initial.endTime && draft.endTime !== "" ? draft.endTime : undefined;
 
-  for (const group of groups) {
-    const transformed = group.schedules.map((schedule) => ({
+  const transformedGroups = groups.map((group) =>
+    group.schedules.map((schedule) => ({
       schedule,
       ...transformSchedule(schedule, { weekday, startTime, endTime, shift }),
-    }));
+    })),
+  );
+  const occupied = buildOccupiedSlots(groups, transformedGroups, existingSchedules, draft.until);
+
+  for (const [groupIndex, group] of groups.entries()) {
+    const transformed = transformedGroups[groupIndex];
 
     if (transformed.some((item) => calculateDurationMinutes(item.startIso, item.endIso) <= 0)) {
       error ||= "Die Startzeit muss vor der Endzeit liegen.";
@@ -162,12 +175,18 @@ export function planSeriesEdit(
     }
 
     const createdDates: string[] = [];
+    const skippedDates: string[] = [];
     const last = latest(transformed);
     if (draft.until && last && dateKey(last.startIso) < draft.until) {
       for (let week = 1; week <= MAX_CREATED_PER_SERIES; week += 1) {
         const startIso = shiftIsoByDays(last.startIso, week * 7);
         if (dateKey(startIso) > draft.until) break;
         const endIso = shiftIsoByDays(last.endIso, week * 7);
+        if (overlapsSlot(occupied, group.taskId, startIso, endIso)) {
+          skippedDates.push(dateKey(startIso));
+          continue;
+        }
+        occupied.push({ taskId: group.taskId, start: parseISO(startIso).getTime(), end: parseISO(endIso).getTime() });
         createdDates.push(dateKey(startIso));
         operations.push(buildCreateOperation(group.taskId, currentUser.id, startIso, endIso));
         if (week === MAX_CREATED_PER_SERIES) {
@@ -189,6 +208,7 @@ export function planSeriesEdit(
       patternChanged: newPattern !== oldPattern,
       updatedCount,
       createdDates,
+      skippedDates,
       deletedDates: removed.map((item) => dateKey(item.startIso)),
     });
   }
@@ -290,6 +310,44 @@ function transformSchedule(
   }
 
   return { startIso, endIso };
+}
+
+interface OccupiedSlot {
+  taskId: string;
+  start: number;
+  end: number;
+}
+
+/**
+ * Time slots that are taken after the edit: the kept blockers of the edited
+ * series at their new time, plus every other blocker of the user that the edit
+ * does not touch.
+ */
+function buildOccupiedSlots(
+  groups: ScheduleGroup[],
+  transformedGroups: { schedule: AworkTaskSchedule; startIso: string; endIso: string }[][],
+  existingSchedules: AworkTaskSchedule[],
+  until: string,
+): OccupiedSlot[] {
+  const editedIds = new Set(groups.flatMap((group) => group.schedules.map((schedule) => schedule.id)));
+  const slots: OccupiedSlot[] = [];
+  for (const schedule of existingSchedules) {
+    if (editedIds.has(schedule.id)) continue;
+    slots.push({ taskId: schedule.taskId, start: parseISO(schedule.start).getTime(), end: parseISO(schedule.end).getTime() });
+  }
+  for (const [index, group] of groups.entries()) {
+    for (const item of transformedGroups[index]) {
+      if (until && dateKey(item.startIso) > until) continue;
+      slots.push({ taskId: group.taskId, start: parseISO(item.startIso).getTime(), end: parseISO(item.endIso).getTime() });
+    }
+  }
+  return slots;
+}
+
+function overlapsSlot(slots: OccupiedSlot[], taskId: string, startIso: string, endIso: string): boolean {
+  const start = parseISO(startIso).getTime();
+  const end = parseISO(endIso).getTime();
+  return slots.some((slot) => slot.taskId === taskId && slot.start < end && start < slot.end);
 }
 
 function addMinutesIso(iso: string, minutes: number): string {
